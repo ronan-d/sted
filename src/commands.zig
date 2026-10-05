@@ -1,4 +1,8 @@
 const std = @import("std");
+const Allocator = std.mem.Allocator;
+const Error = Allocator.Error;
+
+const Core = @import("Core.zig");
 
 pub const Command = enum {
     go_right,
@@ -9,7 +13,6 @@ pub const Command = enum {
     insert_after,
     insert_inside,
     remove,
-    replace,
 
     pub fn displayText(c: Command) [:0]const u8 {
         return switch (c) {
@@ -21,7 +24,6 @@ pub const Command = enum {
             .insert_after => "Insert after",
             .insert_inside => "Insert inside",
             .remove => "Remove",
-            .replace => "Replace",
         };
     }
 };
@@ -34,7 +36,12 @@ pub fn Map(T: type) type {
 
 pub const DynamicCommand = struct {
     display_text: [:0]const u8,
-    func: *const fn (*anyopaque) void,
+    func: Func,
+};
+
+pub const Func = union(enum) {
+    parameterless: *const fn (*anyopaque, gpa: Allocator) Error!void,
+    from_identifier: *const fn (*anyopaque, id: Core.Identifier, gpa: Allocator) Error!void,
 };
 
 pub const Mask = Map(bool);

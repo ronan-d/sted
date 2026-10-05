@@ -228,7 +228,6 @@ fn traverse_dynamically(
             .insert_before => return .insert_before,
             .insert_after => return .insert_after,
             .remove => return .remove_cursor_node,
-            .replace => unreachable,
         }
 
         self.report_completion(io, node, above_mask);
@@ -248,9 +247,6 @@ const AboveMask = struct {
 };
 
 fn mergeMasks(am: AboveMask, node: Tree) Mask {
-    const offers = node.replacement_offers;
-    const is_replacing_useless = offers.len == 0 or offers.len == 1 and offers[0].rewriter == .from_void;
-
     var ret: Mask = undefined;
 
     ret.getPtr(.go_right).* = am.go_right;
@@ -261,7 +257,6 @@ fn mergeMasks(am: AboveMask, node: Tree) Mask {
     ret.getPtr(.insert_after).* = am.insert_after;
     ret.getPtr(.insert_inside).* = node.getMask().insert_at and node.childCount() == 0;
     ret.getPtr(.remove).* = am.remove_cursor_node;
-    ret.getPtr(.replace).* = !is_replacing_useless;
 
     return ret;
 }

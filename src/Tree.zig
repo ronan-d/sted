@@ -7,7 +7,7 @@ const DynamicCommand = @import("commands.zig").DynamicCommand;
 
 ptr: *anyopaque,
 vtable: *const VTable,
-replacement_offers: []const Offer,
+dynamic_commands: []const DynamicCommand,
 
 pub const VTable = struct {
     childCount: *const fn (*anyopaque) usize,
@@ -19,8 +19,6 @@ pub const VTable = struct {
     removeAt: *const fn (*anyopaque, Allocator, i: usize) RemovalOutcome,
 
     getMask: *const fn (*anyopaque) Mask,
-
-    commands: *const fn (*anyopaque) []const DynamicCommand,
 
     render: *const fn (*anyopaque, gpa: Allocator, sink: *Sink) Allocator.Error!void,
 
@@ -58,7 +56,7 @@ pub fn getMask(self: Self) Mask {
 }
 
 pub fn commands(self: Self) []const DynamicCommand {
-    return self.vtable.commands(self.ptr);
+    return self.dynamic_commands;
 }
 
 pub fn render(self: Self, gpa: Allocator, sink: *Sink) Allocator.Error!void {
@@ -80,10 +78,6 @@ pub const Offer = struct {
     rewriter: Rewriter,
 };
 
-pub fn getOffers(self: Self) []const Offer {
-    return self.replacement_offers;
-}
-
 pub fn eq(a: Self, b: Self) bool {
     return a.ptr == b.ptr and a.vtable == b.vtable;
 }
@@ -92,7 +86,3 @@ pub const Mask = struct {
     insert_at: bool,
     remove_at: bool,
 };
-
-pub fn executeCommand(self: *Self, command: DynamicCommand) void {
-    command.func(self.ptr);
-}

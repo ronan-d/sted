@@ -1,32 +1,41 @@
 const std = @import("std");
-const Error = std.mem.Allocator.Error;
+const Allocator = std.mem.Allocator;
+const Error = Allocator.Error;
 
 const gtk = @import("gtk");
 
+const Core = @import("Core.zig");
 const highlight = @import("highlight.zig");
 const Highlighter = highlight.Highlighter;
 const Tag = highlight.Tag;
+const Tree = @import("Tree.zig");
 
 pub const Sink = struct {
     buf: *gtk.TextBuffer,
     cursor: *anyopaque,
-    cursor_start: *gtk.TextMark,
     indentation_level: usize,
     highlighter: Highlighter,
     active_tag: ?Tag,
+    skip: bool,
+    mode: Mode,
+    cursor_start: ?*gtk.TextMark,
 
     const indentation_unit = 2;
 
     const Self = @This();
 
-    pub fn init(buf: *gtk.TextBuffer) Self {
+    pub fn init(buf: *gtk.TextBuffer, highlighter: Highlighter, cursor: *anyopaque, mode: Mode) Self {
+        buf.setText("", 0);
+
         return Self{
             .buf = buf,
-            .cursor = undefined,
-            .cursor_start = gtk.TextMark.new("cursor-start", 1),
+            .cursor = cursor,
             .indentation_level = 0,
-            .highlighter = highlight.init(buf),
+            .highlighter = highlighter,
             .active_tag = null,
+            .skip = false,
+            .mode = mode,
+            .cursor_start = null,
         };
     }
 
@@ -35,31 +44,39 @@ pub const Sink = struct {
             var end: gtk.TextIter = undefined;
             self.buf.getEndIter(&end);
 
-            if (self.cursor_start.getDeleted() == 0) {
-                self.buf.deleteMark(self.cursor_start);
+            std.debug.assert(self.cursor_start == null);
+
+            self.cursor_start = self.buf.createMark("cursor-start", &end, 1);
+            switch (self.mode) {
+                .normal => {},
+                .text_input => {
+                    self.skip = true;
+                },
             }
-            self.buf.addMark(self.cursor_start, &end);
         }
     }
 
     pub fn endNode(self: *Self, node: *anyopaque) void {
         if (self.cursor == node) {
-            var start: gtk.TextIter = undefined;
-            self.buf.getIterAtMark(&start, self.cursor_start);
+            switch (self.mode) {
+                .normal => {
+                    var start: gtk.TextIter = undefined;
+                    self.buf.getIterAtMark(&start, self.cursor_start.?);
 
-            var end: gtk.TextIter = undefined;
-            self.buf.getEndIter(&end);
+                    var end: gtk.TextIter = undefined;
+                    self.buf.getEndIter(&end);
 
-            self.buf.applyTag(self.highlighter.get(.cursor), &start, &end);
+                    self.buf.applyTag(self.highlighter.get(.cursor), &start, &end);
+                },
+                .text_input => {
+                    self.skip = false;
+                },
+            }
         }
     }
 
     pub fn append(self: *Self, s: []const u8) Error!void {
         self.innerAppend(s, null);
-    }
-
-    pub fn clear(self: *Self) void {
-        self.buf.setText("", 0);
     }
 
     pub fn increaseIndentation(self: *Self) void {
@@ -89,6 +106,10 @@ pub const Sink = struct {
     }
 
     fn innerAppend(self: *Self, s: []const u8, tag: ?Tag) void {
+        if (self.skip) {
+            return;
+        } else {}
+
         const last_arg: ?*anyopaque = null;
 
         var end: gtk.TextIter = undefined;
@@ -109,5 +130,54 @@ pub const Sink = struct {
         }
     }
 
-    pub fn deinit(_: *Self) void {}
+    pub fn deinit(self: *Self) void {
+        switch (self.mode) {
+            .normal => if (self.cursor_start) |p| {
+                self.buf.deleteMark(p);
+            },
+            .text_input => {},
+        }
+    }
 };
+
+const Mode = Core.modes.Mode;
+
+pub fn renderNormal(
+    buf: *gtk.TextBuffer,
+    highlighter: Highlighter,
+    root: Tree,
+    cursor_pos: Tree,
+    gpa: Allocator,
+) !void {
+    var sink = Sink.init(buf, highlighter, cursor_pos.ptr, .normal);
+    defer sink.deinit();
+
+    try root.render(gpa, &sink);
+}
+
+pub fn renderTextInput(
+    buf: *gtk.TextBuffer,
+    highlighter: Highlighter,
+    root: Tree,
+    cursor_pos: Tree,
+    gpa: Allocator,
+) !Core.EditableRegion {
+    var sink = Sink.init(buf, highlighter, cursor_pos.ptr, .text_input);
+    defer sink.deinit();
+
+    try root.render(gpa, &sink);
+
+    return switch (sink.mode) {
+        .normal => unreachable,
+        .text_input => blk: {
+            const mark = sink.cursor_start.?;
+
+            var it: gtk.TextIter = undefined;
+            buf.getIterAtMark(&it, mark);
+
+            const end_mark = buf.createMark("input-end", &it, 0);
+
+            break :blk .{ .start = mark, .end = end_mark };
+        },
+    };
+}

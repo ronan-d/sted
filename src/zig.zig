@@ -4,17 +4,16 @@ const Error = std.mem.Allocator.Error;
 
 const gdk = @import("gdk");
 
+const commands = @import("commands.zig");
+const Core = @import("Core.zig");
+const DynamicCommand = commands.DynamicCommand;
+const Func = commands.Func;
+const lists = @import("lists.zig");
+const Offer = Tree.Offer;
+const Operation = @import("assoc.zig").Operation;
+const Sink = @import("render.zig").Sink;
 const Tree = @import("Tree.zig");
 const VTable = Tree.VTable;
-const Offer = Tree.Offer;
-
-const Sink = @import("render.zig").Sink;
-
-const Operation = @import("assoc.zig").Operation;
-
-const lists = @import("lists.zig");
-
-const DynamicCommand = @import("commands.zig").DynamicCommand;
 
 const OpType = enum {
     dot,
@@ -57,7 +56,7 @@ const FnDecl = struct {
         self.is_public = !self.is_public;
     }
 
-    fn opaqueTogglePub(ptr: *anyopaque) void {
+    fn opaqueTogglePub(ptr: *anyopaque, _: Allocator) Error!void {
         const node: *Node = @ptrCast(@alignCast(ptr));
 
         switch (node.*) {
@@ -259,7 +258,7 @@ pub const Node = union(enum) {
             .op => |x| x.operands.items[i].to_tree(if (x.operator == .dot and i > 0)
                 subtypes.right_of_dot
             else
-                x.offers),
+                x.commands),
             .str_lit => unreachable,
             .try_expr => |e| switch (i) {
                 0 => e.to_tree(subtypes.expr),
@@ -371,6 +370,7 @@ pub const Node = union(enum) {
             .call,
             .str_lit,
             .try_expr,
+            => Tree.Mask{ .insert_at = false, .remove_at = false },
             .expr_stmt,
             .fn_proto,
             .param_decl,
@@ -383,18 +383,6 @@ pub const Node = union(enum) {
             .block,
             .param_list,
             => Tree.Mask{ .insert_at = true, .remove_at = true },
-        };
-    }
-
-    pub fn commands(self: Self) []const DynamicCommand {
-        return switch (self) {
-            .fn_decl => &[_]DynamicCommand{
-                .{
-                    .display_text = "pub",
-                    .func = FnDecl.opaqueTogglePub,
-                },
-            },
-            else => &[_]DynamicCommand{},
         };
     }
 
@@ -454,7 +442,6 @@ pub const Node = union(enum) {
         .removeAt = opaqueRemoveAt,
         .getMask = opaqueGetMask,
         .deinit = opaqueDeinit,
-        .commands = opaqueCommands,
         .render = opaqueRender,
     };
 
@@ -462,7 +449,7 @@ pub const Node = union(enum) {
         return Tree{
             .ptr = self,
             .vtable = &vtable,
-            .replacement_offers = subtype,
+            .dynamic_commands = subtype,
         };
     }
 
@@ -482,7 +469,7 @@ pub fn get_sample(gpa: Allocator) Error!Tree {
         x.appendAssumeCapacity(Node{ .identifier = try gpa.dupe(u8, "File") });
         x.appendAssumeCapacity(Node{ .identifier = try gpa.dupe(u8, "stdout") });
 
-        break :blk Node{ .op = .{ .operator = .dot, .operands = x, .offers = subtypes.expr } };
+        break :blk Node{ .op = .{ .operator = .dot, .operands = x, .commands = subtypes.expr } };
     };
 
     var dot_chain = try std.ArrayList(Node).initCapacity(gpa, 2);
@@ -499,7 +486,7 @@ pub fn get_sample(gpa: Allocator) Error!Tree {
 
     dot_chain.appendAssumeCapacity(Node{ .identifier = try gpa.dupe(u8, "writeAll") });
 
-    const qual_id = Node{ .op = .{ .operator = .dot, .operands = dot_chain, .offers = subtypes.expr } };
+    const qual_id = Node{ .op = .{ .operator = .dot, .operands = dot_chain, .commands = subtypes.expr } };
 
     var args = try std.ArrayList(Node).initCapacity(gpa, 1);
     args.appendAssumeCapacity(Node{ .str_lit = try gpa.dupe(u8, "Hello, World!\\n") });
@@ -551,7 +538,7 @@ pub fn get_sample(gpa: Allocator) Error!Tree {
 }
 
 const atoms = struct {
-    fn rwv(comptime f: fn (Allocator) Error!Node) Tree.Rewriter {
+    fn rwv(comptime f: fn (Allocator) Error!Node) Func {
         const local_module = struct {
             fn g(ptr: *anyopaque, gpa: Allocator) Error!void {
                 const node: *Node = @ptrCast(@alignCast(ptr));
@@ -560,18 +547,18 @@ const atoms = struct {
             }
         };
 
-        return .{ .from_void = local_module.g };
+        return .{ .parameterless = local_module.g };
     }
-    fn rws(comptime f: fn (Allocator, []const u8) Error!Node) Tree.Rewriter {
+    fn rws(comptime f: fn (Allocator, []const u8) Error!Node) Func {
         const local_module = struct {
-            fn g(ptr: *anyopaque, gpa: Allocator, s: []const u8) Error!void {
+            fn g(ptr: *anyopaque, id: Core.Identifier, gpa: Allocator) Error!void {
                 const node: *Node = @ptrCast(@alignCast(ptr));
 
-                node.* = try f(gpa, s);
+                node.* = try f(gpa, id.text);
             }
         };
 
-        return .{ .from_string = local_module.g };
+        return .{ .from_identifier = local_module.g };
     }
     fn rwi(comptime f: fn (u64) Node) Tree.Rewriter {
         const local_module = struct {
@@ -589,9 +576,9 @@ const atoms = struct {
         return Node{ .identifier = try gpa.dupe(u8, s) };
     }
 
-    const identifier = Offer{
-        .name = "identifier",
-        .rewriter = rws(mkIdentifier),
+    const identifier = DynamicCommand{
+        .display_text = "identifier",
+        .func = rws(mkIdentifier),
     };
 
     fn mkCall(gpa: Allocator) Error!Node {
@@ -602,9 +589,9 @@ const atoms = struct {
         return .{ .call = p };
     }
 
-    const call = Offer{
-        .name = "call",
-        .rewriter = rwv(mkCall),
+    const call = DynamicCommand{
+        .display_text = "call",
+        .func = rwv(mkCall),
     };
 
     fn op(comptime name: [:0]const u8, comptime o: OpType, comptime offers: []Offer) Offer {
@@ -623,18 +610,18 @@ const atoms = struct {
         self.* = Node{ .op = try Operation(Node, OpType).make_initial_value(gpa, .dot, .hole, subtypes.expr) };
     }
 
-    const dot = Offer{
-        .name = ".",
-        .rewriter = .{ .from_void = rwDot },
+    const dot = DynamicCommand{
+        .display_text = ".",
+        .func = .{ .parameterless = rwDot },
     };
 
     fn mkStrLit(gpa: Allocator, s: []const u8) Error!Node {
         return Node{ .str_lit = try gpa.dupe(u8, s) };
     }
 
-    const str_lit = Offer{
-        .name = "\"…\"",
-        .rewriter = rws(mkStrLit),
+    const str_lit = DynamicCommand{
+        .display_text = "\"…\"",
+        .func = rws(mkStrLit),
     };
 
     fn mkTryExpr(gpa: Allocator) Error!Node {
@@ -644,9 +631,9 @@ const atoms = struct {
         return Node{ .try_expr = p };
     }
 
-    const try_expr = Offer{
-        .name = "try",
-        .rewriter = rwv(mkTryExpr),
+    const try_expr = DynamicCommand{
+        .display_text = "try",
+        .func = rwv(mkTryExpr),
     };
 
     fn mkExprStmt(gpa: Allocator) Error!Node {
@@ -656,18 +643,18 @@ const atoms = struct {
         return Node{ .expr_stmt = p };
     }
 
-    const expr_stmt = Offer{
-        .name = ";",
-        .rewriter = rwv(mkExprStmt),
+    const expr_stmt = DynamicCommand{
+        .display_text = ";",
+        .func = rwv(mkExprStmt),
     };
 
     fn mkBlock(_: Allocator) Error!Node {
         return Node{ .block = Block.initialValue() };
     }
 
-    const block = Offer{
-        .name = "{…}",
-        .rewriter = rwv(mkBlock),
+    const block = DynamicCommand{
+        .display_text = "{…}",
+        .func = rwv(mkBlock),
     };
 
     fn mkFnProto(gpa: Allocator) Error!Node {
@@ -697,9 +684,9 @@ const atoms = struct {
         return Node.any_type;
     }
 
-    const any_type = Offer{
-        .name = "anytype",
-        .rewriter = rwv(mkAnyType),
+    const any_type = DynamicCommand{
+        .display_text = "anytype",
+        .func = rwv(mkAnyType),
     };
 
     fn mkFnDecl(gpa: Allocator) Error!Node {
@@ -720,9 +707,9 @@ const atoms = struct {
         return Node{ .fn_decl = p0 };
     }
 
-    const fn_decl = Offer{
-        .name = "fn",
-        .rewriter = rwv(mkFnDecl),
+    const fn_decl = DynamicCommand{
+        .display_text = "fn",
+        .func = rwv(mkFnDecl),
     };
 
     fn mkConstDecl(gpa: Allocator) Error!Node {
@@ -737,16 +724,16 @@ const atoms = struct {
         return Node{ .const_decl = p };
     }
 
-    const const_decl = Offer{
-        .name = "const",
-        .rewriter = rwv(mkConstDecl),
+    const const_decl = DynamicCommand{
+        .display_text = "const",
+        .func = rwv(mkConstDecl),
     };
 };
 
 const subtypes = struct {
-    const Subtype = []const Offer;
+    const Subtype = []const DynamicCommand;
 
-    const expr: Subtype = &[_]Offer{
+    const expr: Subtype = &[_]DynamicCommand{
         atoms.identifier,
         atoms.call,
         atoms.dot,
@@ -754,43 +741,44 @@ const subtypes = struct {
         atoms.try_expr,
     };
 
-    const stmt: Subtype = &[_]Offer{
+    const stmt: Subtype = &[_]DynamicCommand{
         atoms.expr_stmt,
         atoms.block,
         atoms.const_decl,
     };
 
-    const defining_identifier: Subtype = &[_]Offer{
+    const defining_identifier: Subtype = &[_]DynamicCommand{
         atoms.identifier,
     };
 
-    const param_type: Subtype = &[_]Offer{
+    const param_type: Subtype = &[_]DynamicCommand{
         atoms.identifier,
         atoms.any_type,
     };
 
-    const type_expr: Subtype = &[_]Offer{
+    const type_expr: Subtype = &[_]DynamicCommand{
         atoms.identifier,
     };
 
-    const right_of_dot: Subtype = &[_]Offer{
+    const right_of_dot: Subtype = &[_]DynamicCommand{
         atoms.identifier,
     };
 
-    const decl: Subtype = &[_]Offer{
-        atoms.fn_decl,
-    };
+    const decl: Subtype = &[_]DynamicCommand{ atoms.fn_decl, .{
+        .display_text = "pub",
+        .func = .{ .parameterless = FnDecl.opaqueTogglePub },
+    } };
 
     // One possible value, so no choice to make and therefore an empty array.
-    const arg_list: Subtype = &[_]Offer{};
+    const arg_list: Subtype = &[_]DynamicCommand{};
 
-    const param_list: Subtype = &[_]Offer{};
+    const param_list: Subtype = &[_]DynamicCommand{};
 
-    const param_decl: Subtype = &[_]Offer{};
+    const param_decl: Subtype = &[_]DynamicCommand{};
 
-    const fn_proto: Subtype = &[_]Offer{};
+    const fn_proto: Subtype = &[_]DynamicCommand{};
 
-    const block: Subtype = &[_]Offer{};
+    const block: Subtype = &[_]DynamicCommand{};
 
-    const fn_decl: Subtype = &[_]Offer{};
+    const fn_decl: Subtype = &[_]DynamicCommand{};
 };

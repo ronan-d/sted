@@ -25,8 +25,11 @@ pub const Key = enum(c_uint) {
     a = 30,
     semicolon = 39,
     i = 23,
+    e = 18,
     r = 19,
+    u = 22,
     o = 24,
+    enter = 28,
 
     pub fn xkbKeycode(k: Key) xkb_keycode {
         // Why "+ 8"? "Historical reasons". See:
@@ -128,18 +131,32 @@ pub const Error = error{
 };
 
 fn onKeyPressed(keycode: xkb_keycode, core: *Core) !c_int {
-    if (core.k_reg.global_map.get(keycode)) |global_command| {
-        if (global_command.enabled) {
-            try global_command.callback.call(core);
-            return 1;
-        } else {
-            return 0;
-        }
-    } else if (core.k_reg.local_map.get(keycode)) |local_command| {
-        try local_command.callback.call(core);
-        return 1;
-    } else {
-        return 0;
+    switch (core.mode_state) {
+        .normal => {
+            if (core.k_reg.global_map.get(keycode)) |global_command| {
+                if (global_command.enabled) {
+                    try global_command.callback.call(core);
+                    return 1;
+                } else {
+                    return 0;
+                }
+            } else if (core.k_reg.local_map.get(keycode)) |local_command| {
+                try local_command.callback.call(core);
+                return 1;
+            } else {
+                return 0;
+            }
+        },
+        .text_input => |x| {
+            if (keycode == Key.enter.xkbKeycode()) {
+                gobject.signalHandlerDisconnect(core.text_view.getBuffer().as(gobject.Object), x.handler_id);
+                try core.switchToNormalMode(x.f, x.editable_region);
+                try core.refresh();
+                return 1;
+            } else {
+                return 0;
+            }
+        },
     }
 }
 
@@ -156,7 +173,7 @@ fn keyPressedCb(
 pub fn initController(core: *Core) *gtk.EventControllerKey {
     const controller = gtk.EventControllerKey.new();
 
-    controller.as(gtk.EventController).setPropagationPhase(gtk.PropagationPhase.bubble);
+    controller.as(gtk.EventController).setPropagationPhase(gtk.PropagationPhase.capture);
 
     _ = gtk.EventControllerKey.signals.key_pressed.connect(controller, *Core, keyPressedCb, core, .{});
 
@@ -173,6 +190,5 @@ pub fn keyForCommand(command: commands.Command) Key {
         .insert_after => .d,
         .insert_inside => .i,
         .remove => .r,
-        .replace => .o,
     };
 }
