@@ -12,7 +12,7 @@ flatpak install sted.flatpak
 
 ## Building from source
 
-Building Sted requires Zig 0.16.0. It also requires bindings for GTK and Adwaita generated with `zig-gobject`.
+Building Sted requires Zig 0.17.1. It also requires bindings for GTK and Adwaita generated with `zig-gobject`.
 
 To set this up, first clone `zig-gobject` in a sibling directory:
 

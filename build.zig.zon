@@ -2,7 +2,7 @@
     .name = .sted,
     .version = "0.1.0",
     .fingerprint = 0x59632a414a69c85e,
-    .minimum_zig_version = "0.16.0",
+    .minimum_zig_version = "0.17.1",
     .dependencies = .{
         .gobject = .{ .path = "../zig-gobject/zig-out/bindings" },
     },
