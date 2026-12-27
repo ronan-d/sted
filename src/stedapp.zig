@@ -21,7 +21,7 @@ pub const StedApp = extern struct {
 
     pub fn new(init: *const Init) *StedApp {
         const app = gobject.ext.newInstance(StedApp, .{
-            .application_id = "org.ronan-d.sted",
+            .application_id = "io.github.ronan_d.sted",
             .flags = gio.ApplicationFlags{ .non_unique = true },
         });
         app.init = init;
