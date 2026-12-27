@@ -32,8 +32,6 @@ pub fn build(b: *std.Build) void {
         },
     });
 
-    root_module.linkSystemLibrary("xkbcommon", .{});
-
     const main = b.addExecutable(.{
         .name = "sted",
         .root_module = root_module,
